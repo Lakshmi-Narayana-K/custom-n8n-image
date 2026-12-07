@@ -62,19 +62,21 @@ const isNonEmptyString = (value: unknown): value is string =>
  * Purposes whose tokens used to be minted without an `aud` claim, each with
  * the claims an audience-less token must carry to be accepted for it.
  *
- * Only invites are listed. A pending invite link lasts three months, and a
- * lost one needs an admin to send it again. Every other purpose is left out:
- * a user whose session or token exchange is rejected after an upgrade signs in
- * or exchanges again on their own.
+ * A pending invite link lasts three months, and a lost one needs an admin to
+ * send it again. Sessions are listed because integrations that cache the
+ * `n8n-auth` cookie server-side keep replaying pre-upgrade session tokens until
+ * they expire, and those users cannot sign in again on their own.
  *
  * The claim check keeps any other audience-less token signed with the same
- * secret from being presented as an invite.
+ * secret from being presented as an invite or a session.
  *
- * DEPRECATED: remove this allowance once pre-upgrade invite links have expired.
+ * DEPRECATED: remove `invite` once pre-upgrade invite links have expired, and
+ * `session` once pre-upgrade session tokens have expired (7 days by default).
  * Do not add entries — a new purpose has carried an audience from its first token.
  */
 export const LEGACY_UNBOUND_PURPOSES: Partial<
 	Record<TokenPurpose, (claims: Record<string, unknown>) => boolean>
 > = {
 	invite: (claims) => isNonEmptyString(claims.inviterId) && isNonEmptyString(claims.inviteeId),
+	session: (claims) => isNonEmptyString(claims.id) && isNonEmptyString(claims.hash),
 };

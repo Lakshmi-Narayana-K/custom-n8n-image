@@ -536,6 +536,111 @@ describe('AuthService', () => {
 		});
 	});
 
+	describe('session cookies minted before audience binding', () => {
+		const jwtSecret = 'random-secret';
+		const sessionClaims = { id: user.id, hash: 'mJAYx4Wb7k', usedMfa: false };
+		// Shape of a cookie issued by 2.17.x: same claims, no `aud`.
+		const signLegacySession = (claims: object = sessionClaims, options: jwt.SignOptions = {}) =>
+			jwt.sign(claims, jwtSecret, { expiresIn: '7d', ...options });
+		const mockReq = (token: string) =>
+			mock<AuthenticatedRequest>({
+				cookies: { [AUTH_COOKIE_NAME]: token },
+				user: undefined,
+				browserId,
+			});
+		const res = mock<Response>();
+		const next = vi.fn() as NextFunction;
+		const middleware = () => authService.createAuthMiddleware({ allowSkipMFA: true });
+
+		beforeEach(() => {
+			res.status.mockReturnThis();
+			invalidAuthTokenRepository.existsBy.mockResolvedValue(false);
+			personRepository.findByIdWithRole.mockResolvedValue(user);
+		});
+
+		it('should authenticate a cookie without an audience', async () => {
+			const legacyToken = signLegacySession();
+			expect(jwt.decode(legacyToken)).not.toHaveProperty('aud');
+
+			await middleware()(mockReq(legacyToken), res, next);
+
+			expect(personRepository.findByIdWithRole).toHaveBeenCalledWith(user.id);
+			expect(next).toHaveBeenCalled();
+			expect(res.status).not.toHaveBeenCalledWith(401);
+		});
+
+		it('should still authenticate a cookie bound to the session audience', async () => {
+			const boundToken = authService.issueJWT(user);
+			expect(jwt.decode(boundToken)).toHaveProperty('aud', 'n8n:session');
+
+			await middleware()(mockReq(boundToken), res, next);
+
+			expect(next).toHaveBeenCalled();
+			expect(res.status).not.toHaveBeenCalledWith(401);
+		});
+
+		it('should refresh a cookie without an audience into one bound to the session audience', async () => {
+			const legacyToken = signLegacySession();
+			globalConfig.userManagement.jwtRefreshTimeoutHours = 24;
+			vi.advanceTimersByTime(6.5 * Time.days.toMilliseconds);
+
+			await middleware()(mockReq(legacyToken), res, next);
+
+			expect(next).toHaveBeenCalled();
+			const refreshedToken = res.cookie.mock.calls[0][1] as string;
+			expect(jwt.decode(refreshedToken)).toHaveProperty('aud', 'n8n:session');
+		});
+
+		it('should 401 a cookie without an audience once the password has changed', async () => {
+			personRepository.findByIdWithRole.mockResolvedValue(
+				mockUser({ password: 'newPasswordHash' }),
+			);
+
+			await middleware()(mockReq(signLegacySession()), res, next);
+
+			expect(next).not.toHaveBeenCalled();
+			expect(res.status).toHaveBeenCalledWith(401);
+		});
+
+		it('should 401 an expired cookie without an audience', async () => {
+			const legacyToken = signLegacySession();
+			vi.advanceTimersByTime(8 * Time.days.toMilliseconds);
+
+			await middleware()(mockReq(legacyToken), res, next);
+
+			expect(personRepository.findByIdWithRole).not.toHaveBeenCalled();
+			expect(next).not.toHaveBeenCalled();
+			expect(res.status).toHaveBeenCalledWith(401);
+		});
+
+		it('should 401 a cookie without an audience signed with a different secret', async () => {
+			const forgedToken = jwt.sign(sessionClaims, 'a-different-secret', { expiresIn: '7d' });
+
+			await middleware()(mockReq(forgedToken), res, next);
+
+			expect(personRepository.findByIdWithRole).not.toHaveBeenCalled();
+			expect(res.status).toHaveBeenCalledWith(401);
+		});
+
+		it('should 401 a cookie bound to a different audience', async () => {
+			const inviteToken = signLegacySession(sessionClaims, { audience: 'n8n:invite' });
+
+			await middleware()(mockReq(inviteToken), res, next);
+
+			expect(personRepository.findByIdWithRole).not.toHaveBeenCalled();
+			expect(res.status).toHaveBeenCalledWith(401);
+		});
+
+		it('should reject a cookie without an audience that has no expiry', async () => {
+			const neverExpiring = jwt.sign(sessionClaims, jwtSecret);
+
+			await expect(
+				authService.resolveJwt(neverExpiring, mockReq(neverExpiring), res),
+			).rejects.toThrow('Unauthorized');
+			expect(personRepository.findByIdWithRole).not.toHaveBeenCalled();
+		});
+	});
+
 	describe('createAssetAuthMiddleware', () => {
 		const mockReq = () =>
 			mock<AuthenticatedRequest>({

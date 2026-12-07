@@ -150,6 +150,45 @@ describe('JwtService', () => {
 
 				expect(() => jwtService.verify('invite', unbound)).toThrow(jwt.JsonWebTokenError);
 			});
+
+			describe('session', () => {
+				const sessionPayload = { id: 'user-id', hash: 'mJAYx4Wb7k', usedMfa: false };
+
+				it('should accept a session that carries the session claims, and report it', () => {
+					const logger = mock<Logger>();
+					const service = new JwtService(instanceSettings, globalConfig, logger);
+					const unbound = jwt.sign(sessionPayload, jwtSecret, { expiresIn: '1h' });
+
+					expect(service.verify('session', unbound)).toMatchObject(sessionPayload);
+					expect(logger.warn).toHaveBeenCalledWith(
+						'Accepted a token minted before its purpose carried an audience',
+						{ purpose: 'session' },
+					);
+				});
+
+				it.each([
+					['no id', { hash: 'mJAYx4Wb7k' }],
+					['no hash', { id: 'user-id' }],
+					['an empty id', { id: '', hash: 'mJAYx4Wb7k' }],
+					['a non-string hash', { id: 'user-id', hash: 1 }],
+				])('should reject a session with %s', (_, claims) => {
+					const unbound = jwt.sign(claims, jwtSecret);
+
+					expect(() => jwtService.verify('session', unbound)).toThrow(jwt.JsonWebTokenError);
+				});
+
+				it('should not let a token bound to another purpose stand in for a session', () => {
+					const boundElsewhere = jwtService.sign('invite', sessionPayload);
+
+					expect(() => jwtService.verify('session', boundElsewhere)).toThrow(jwt.JsonWebTokenError);
+				});
+
+				it('should still reject an unbound session that has expired', () => {
+					const expired = jwt.sign(sessionPayload, jwtSecret, { expiresIn: -10 });
+
+					expect(() => jwtService.verify('session', expired)).toThrow(jwt.TokenExpiredError);
+				});
+			});
 		});
 	});
 
